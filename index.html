@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Last Block Standing</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      background: #141414;
+      color: #f4f1e8;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+    #gameShell {
+      position: relative;
+      width: min(100vw, 1280px);
+      aspect-ratio: 16 / 9;
+      background: #1d1f1d;
+      box-shadow: 0 20px 80px rgba(0,0,0,0.55);
+    }
+    #gameCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+      background: #22251f;
+    }
+    .screen {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 22px;
+      background: rgba(14,15,13,0.88);
+      text-align: center;
+    }
+    .hidden { display: none; }
+    h1 {
+      margin: 0;
+      font-size: clamp(40px,7vw,86px);
+      letter-spacing: 0;
+      text-transform: uppercase;
+    }
+    p { margin: 0; font-size: 22px; color: #d7d0bc; }
+    button {
+      min-width: 160px;
+      padding: 14px 24px;
+      border: 2px solid #f4f1e8;
+      border-radius: 6px;
+      background: #d94d33;
+      color: #fffaf0;
+      font-size: 18px;
+      font-weight: 700;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    button:hover, button:focus-visible { background: #f0673f; outline: none; }
+  </style>
+</head>
+<body>
+  <main id="gameShell">
+    <canvas id="gameCanvas" width="1280" height="720"></canvas>
+    <section id="startScreen" class="screen">
+      <h1>Last Block Standing</h1>
+      <button id="startButton">Start</button>
+    </section>
+    <section id="gameOverScreen" class="screen hidden">
+      <h1>Game Over</h1>
+      <button id="retryButton">Retry</button>
+    </section>
+    <section id="victoryScreen" class="screen hidden">
+      <h1>Victory</h1>
+      <p>Stage 10 cleared</p>
+      <button id="victoryRetryButton">Play Again</button>
+    </section>
+  </main>
+
+<script>
+// ─────────────────────────── bullet.js ───────────────────────────
+class Bullet {
+  constructor(x, y, angle, options = {}) {
+    this.x = x;
+    this.y = y;
+    this.vx = Math.cos(angle) * (options.speed || 12);
+    this.vy = Math.sin(angle) * (options.speed || 12);
+    this.radius = options.radius || 4;
+    this.damage = options.damage || 10;
+    this.life = options.life || 90;
+    this.color = options.color || "#ffd166";
+    this.fromEnemy = options.fromEnemy || false;
+    this.explosionRadius = options.explosionRadius || 0;
+    this.dead = false;
+  }
+  update(game) {
+    this.x += this.vx;
+    this.y += this.vy;
+    this.life -= 1;
+    if (this.life <= 0 || this.x < -40 || this.x > game.width + 40 ||
+        this.y < -40 || this.y > game.height + 40) {
+      this.dead = true;
+    }
+  }
+  draw(ctx) {
+    ctx.save();
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ─────────────────────────── wall.js ───────────────────────────
+class Wall {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.width = 72; this.height = 72;
+    this.hp = 500; this.maxHp = 500;
+    this.duration = 20; this.age = 0; this.dead = false;
+  }
+  update(delta) {
+    this.age += delta;
+    if (this.age >= this.duration || this.hp <= 0) this.dead = true;
+  }
+  takeDamage(amount) {
+    this.hp -= amount;
+    if (this.hp <= 0) this.dead = true;
+  }
+  draw(ctx) {
+    const hpRatio = Math.max(this.hp / this.maxHp, 0);
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.fillStyle = "rgba(0,0,0,0.22)";
+    ctx.fillRect(-38, 22, 82, 10);
+    ctx.fillStyle = "#9b533f";
+    ctx.fillRect(-36, -22, 72, 38);
+    ctx.fillStyle = "#6f382c";
+    ctx.fillRect(-36, 10, 72, 20);
+    ctx.strokeStyle = "#2b2421";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-36, -22, 72, 52);
+    ctx.lineWidth = 2;
+    for (let y = -12; y <= 20; y += 12) {
+      ctx.beginPath(); ctx.moveTo(-36, y); ctx.lineTo(36, y); ctx.stroke();
+    }
+    for (let x = -24; x <= 24; x += 24) {
+      ctx.beginPath(); ctx.moveTo(x, -22); ctx.lineTo(x, 30); ctx.stroke();
+    }
+    ctx.fillStyle = "#1d1d1d";
+    ctx.fillRect(-34, -38, 68, 7);
+    ctx.fillStyle = "#64d26f";
+    ctx.fillRect(-34, -38, 68 * hpRatio, 7);
+    ctx.restore();
+  }
+}
+
+// ─────────────────────────── weapon.js ───────────────────────────
+class Weapon {
+  constructor(id, name, config) {
+    this.id = id; this.name = name;
+    this.damage = config.damage || 0;
+    this.magazineSize = config.magazineSize || 0;
+    this.ammo = this.magazineSize;
+    this.reloadTime = config.reloadTime || 0;
+    this.fireRate = config.fireRate || 0.25;
+    this.pellets = config.pellets || 1;
+    this.spread = config.spread || 0;
+    this.explosionRadius = config.explosionRadius || 0;
+    this.cooldown = config.cooldown || 0;
+    this.lastFireTime = -999;
+    this.reloadTimer = 0;
+    this.cooldownTimer = 0;
+    this.isReloading = false;
+  }
+  // id 4 = Laser Gun (unlimited ammo), id 5 = Super Shotgun (auto)
+  get isUnlimited() { return this.id === 4; }
+  get isUtility()   { return false; } // Wall Generator removed
+  get displayAmmo() {
+    if (this.isUnlimited) return "∞";
+    return this.isReloading ? `Reloading ${this.reloadTimer.toFixed(1)}s` : `${this.ammo}/${this.magazineSize}`;
+  }
+  update(delta) {
+    if (this.isReloading) {
+      this.reloadTimer -= delta;
+      if (this.reloadTimer <= 0) { this.isReloading = false; this.ammo = this.magazineSize; }
+    }
+  }
+  reload() {
+    if (!this.isUnlimited && !this.isReloading && this.ammo < this.magazineSize) {
+      this.isReloading = true; this.reloadTimer = this.reloadTime;
+    }
+  }
+  canFire(time) {
+    if (this.isUnlimited) return time - this.lastFireTime >= this.fireRate;
+    return !this.isReloading && this.ammo > 0 && time - this.lastFireTime >= this.fireRate;
+  }
+  fire(game, player, angle) {
+    if (!this.canFire(game.elapsed)) {
+      if (!this.isUnlimited && this.ammo <= 0) this.reload();
+      return false;
+    }
+    this.lastFireTime = game.elapsed;
+    if (!this.isUnlimited) this.ammo -= 1;
+
+    if (this.id === 2 || this.id === 5) {
+      this.fireShotgun(game, player, angle);
+    } else if (this.id === 4) {
+      // Laser Gun: fast thin beam
+      game.bullets.push(new Bullet(player.x, player.y, angle, {
+        damage: this.damage, radius: 3, speed: 20, life: 70, color: "#00f7ff"
+      }));
+    } else {
+      game.bullets.push(new Bullet(player.x, player.y, angle, {
+        damage: this.damage, radius: 4, speed: 13, color: "#ffd166"
+      }));
+    }
+
+    if (!this.isUnlimited && this.ammo <= 0) this.reload();
+    return true;
+  }
+  fireShotgun(game, player, angle) {
+    const start = angle - this.spread / 2;
+    const step = this.pellets > 1 ? this.spread / (this.pellets - 1) : 0;
+    const col = this.id === 5 ? "#ff9aef" : "#ffe6a7";
+    for (let i = 0; i < this.pellets; i++) {
+      const pelletAngle = start + step * i + (Math.random() - 0.5) * 0.08;
+      game.bullets.push(new Bullet(player.x, player.y, pelletAngle, {
+        damage: this.damage, speed: 12, radius: 3, life: 42, color: col
+      }));
+    }
+  }
+}
+class WeaponFactory {
+  static createAll() {
+    return [
+      // 1. 기본 권총 — 탄창 유지
+      new Weapon(1, "Pistol",         { damage: 20, magazineSize: 12, reloadTime: 1.2, fireRate: 0.25 }),
+      // 2. 샷건 — 펠릿 2배 (8 → 16)
+      new Weapon(2, "Shotgun",        { damage: 15, magazineSize: 8,  reloadTime: 2,   fireRate: 0.65, pellets: 16, spread: 0.75 }),
+      // 3. 미니건 — 탄창 2배 (40 → 80)
+      new Weapon(3, "Minigun",        { damage: 12, magazineSize: 80, reloadTime: 2.5, fireRate: 0.09 }),
+      // 4. 레이저건 — 탄 무제한
+      new Weapon(4, "Laser Gun",      { damage: 18, magazineSize: 0,  reloadTime: 0,   fireRate: 0.07 }),
+      // 5. 슈퍼 샷건 — 펠릿 32발 + 연발 (미니건 방식)
+      new Weapon(5, "Super Shotgun",  { damage: 15, magazineSize: 64, reloadTime: 3,   fireRate: 0.12, pellets: 32, spread: 0.9 }),
+    ];
+  }
+}
+
+// ─────────────────────────── zombie.js ───────────────────────────
+class Zombie {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.radius = 17;
+    this.hp = 50; this.maxHp = 50;
+    this.speed = 1.5;
+    this.damage = 5;
+    this.attackCooldown = 0;
+    this.dead = false;
+    this.color = "#59a96a";
+    this.facingAngle = 0;
+    // ── knockback state ──
+    this.knockbackVx = 0;
+    this.knockbackVy = 0;
+  }
+  update(game, delta) {
+    this.attackCooldown = Math.max(this.attackCooldown - delta, 0);
+    this.facingAngle = Math.atan2(game.player.y - this.y, game.player.x - this.x);
+
+    // Apply knockback velocity (decays quickly)
+    if (this.knockbackVx !== 0 || this.knockbackVy !== 0) {
+      this.x += this.knockbackVx;
+      this.y += this.knockbackVy;
+      const decay = 0.75;
+      this.knockbackVx *= decay;
+      this.knockbackVy *= decay;
+      if (Math.abs(this.knockbackVx) < 0.1 && Math.abs(this.knockbackVy) < 0.1) {
+        this.knockbackVx = 0; this.knockbackVy = 0;
+      }
+    } else {
+      this.moveToward(game.player.x, game.player.y, this.speed);
+    }
+
+    this.resolveWallContact(game);
+    // Clamp inside arena
+    this.x = clamp(this.x, this.radius, game.width - this.radius);
+    this.y = clamp(this.y, this.radius, game.height - this.radius);
+
+    if (distance(this, game.player) < this.radius + game.player.radius && this.attackCooldown <= 0) {
+      game.registerPlayerDamage(game.player.takeDamage(this.damage));
+      this.attackCooldown = 0.7;
+    }
+  }
+  moveToward(targetX, targetY, speed) {
+    const angle = Math.atan2(targetY - this.y, targetX - this.x);
+    this.x += Math.cos(angle) * speed;
+    this.y += Math.sin(angle) * speed;
+  }
+  resolveWallContact(game) {
+    for (const wall of game.walls) {
+      const nearestX = clamp(this.x, wall.x - wall.width / 2, wall.x + wall.width / 2);
+      const nearestY = clamp(this.y, wall.y - wall.height / 2, wall.y + wall.height / 2);
+      const dx = this.x - nearestX;
+      const dy = this.y - nearestY;
+      const hit = dx * dx + dy * dy < this.radius * this.radius;
+      if (hit) {
+        wall.takeDamage(this.damage * 0.05);
+        const pushAngle = Math.atan2(dy || this.y - wall.y, dx || this.x - wall.x);
+        this.x = nearestX + Math.cos(pushAngle) * (this.radius + 1);
+        this.y = nearestY + Math.sin(pushAngle) * (this.radius + 1);
+      }
+    }
+  }
+  // ── NEW: apply knockback from bullet impact ──
+  applyKnockback(angle, force) {
+    this.knockbackVx += Math.cos(angle) * force;
+    this.knockbackVy += Math.sin(angle) * force;
+  }
+  takeDamage(amount) {
+    this.hp -= amount;
+    if (this.hp <= 0) this.dead = true;
+  }
+  draw(ctx) {
+    const hpRatio = Math.max(this.hp / this.maxHp, 0);
+    const direction = Math.cos(this.facingAngle) >= 0 ? 1 : -1;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath();
+    ctx.ellipse(0, 20, 20, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = this.color;
+    ctx.fillRect(-11, -8, 22, 29);
+    ctx.fillStyle = "#3e7a4c";
+    ctx.fillRect(direction > 0 ? 6 : -11, -5, 7, 25);
+    ctx.strokeStyle = "#19351f";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-11, -8, 22, 29);
+    ctx.fillStyle = "#d7d7d7";
+    ctx.fillRect(-9, -27, 18, 19);
+    ctx.fillStyle = "#b9b9b9";
+    ctx.fillRect(direction > 0 ? 4 : -9, -25, 5, 17);
+    ctx.strokeRect(-9, -27, 18, 19);
+    ctx.fillStyle = "#34312e";
+    ctx.fillRect(direction > 0 ? 7 : -23, -3, 16, 7);
+    ctx.fillRect(direction > 0 ? 7 : -20, 8, 13, 7);
+    ctx.fillStyle = "#7b1f1f";
+    ctx.fillRect(-7, 14, 6, 9);
+    ctx.fillRect(2, 14, 6, 9);
+    ctx.fillStyle = "#1d1d1d";
+    ctx.fillRect(-18, -33, 36, 5);
+    ctx.fillStyle = "#e05245";
+    ctx.fillRect(-18, -33, 36 * hpRatio, 5);
+    ctx.restore();
+  }
+}
+
+// ─────────────────────────── boss.js ───────────────────────────
+class Boss extends Zombie {
+  constructor(type, x, y) {
+    super(x, y);
+    this.type = type;
+    this.radius = 34;
+    this.summonTimer = 5;
+    this.regenTimer = 1;
+    this.orbTimer = 3;
+    this.knockbackCooldown = 0;
+    if (type === "Tank") {
+      this.hp = 2000; this.speed = 1;    this.damage = 20; this.color = "#8a6f2a";
+    } else if (type === "Necromancer") {
+      this.hp = 2500; this.speed = 1.15; this.damage = 12; this.color = "#7b4ab8";
+    } else if (type === "Mutant") {
+      this.hp = 4000; this.speed = 1.25; this.damage = 18; this.color = "#b84a5a";
+    } else {
+      this.hp = 5000; this.speed = 1.1;  this.damage = 25; this.color = "#33394f";
+    }
+    this.maxHp = this.hp;
+  }
+  update(game, delta) {
+    super.update(game, delta);
+    if (this.type === "Tank")       this.updateTank(game, delta);
+    if (this.type === "Necromancer") this.updateNecromancer(game, delta);
+    if (this.type === "Mutant")     this.updateMutant(delta);
+    if (this.type === "Death Lord") this.updateDeathLord(game, delta);
+  }
+  updateTank(game, delta) {
+    this.knockbackCooldown = Math.max(this.knockbackCooldown - delta, 0);
+    if (distance(this, game.player) < this.radius + game.player.radius && this.knockbackCooldown <= 0) {
+      const angle = Math.atan2(game.player.y - this.y, game.player.x - this.x);
+      game.player.x += Math.cos(angle) * 70;
+      game.player.y += Math.sin(angle) * 70;
+      game.player.keepInBounds(game);
+      game.registerPlayerDamage(game.player.takeDamage(this.damage));
+      this.knockbackCooldown = 1.2;
+    }
+  }
+  updateNecromancer(game, delta) {
+    this.summonTimer -= delta;
+    if (this.summonTimer <= 0) {
+      for (let i = 0; i < 5; i++) {
+        const angle = (Math.PI * 2 * i) / 5;
+        game.zombies.push(new Zombie(this.x + Math.cos(angle) * 70, this.y + Math.sin(angle) * 70));
+      }
+      this.summonTimer = 5;
+    }
+  }
+  updateMutant(delta) {
+    this.regenTimer -= delta;
+    if (this.regenTimer <= 0) { this.hp = Math.min(this.hp + 200, this.maxHp); this.regenTimer = 1; }
+  }
+  updateDeathLord(game, delta) {
+    this.orbTimer -= delta;
+    if (this.orbTimer <= 0) {
+      const angle = Math.atan2(game.player.y - this.y, game.player.x - this.x);
+      game.enemyBullets.push(new Bullet(this.x, this.y, angle, {
+        damage: 500, speed: 5, radius: 12, life: 220, color: "#70e0ff", fromEnemy: true
+      }));
+      this.orbTimer = 3;
+    }
+  }
+  draw(ctx) {
+    const direction = Math.cos(this.facingAngle) >= 0 ? 1 : -1;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.fillStyle = "rgba(0,0,0,0.32)";
+    ctx.beginPath();
+    ctx.ellipse(0, 31, 38, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = this.color;
+    ctx.fillRect(-23, -12, 46, 45);
+    ctx.fillStyle = this.type === "Death Lord" ? "#171b28" : "rgba(0,0,0,0.22)";
+    ctx.fillRect(direction > 0 ? 10 : -23, -7, 13, 39);
+    ctx.strokeStyle = "#f4f1e8";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(-23, -12, 46, 45);
+    ctx.fillStyle = this.type === "Death Lord" ? "#1b1f31" : "#d7d7d7";
+    ctx.fillRect(-17, -42, 34, 31);
+    ctx.fillStyle = this.type === "Death Lord" ? "#101422" : "#b8b8b8";
+    ctx.fillRect(direction > 0 ? 7 : -17, -39, 10, 27);
+    ctx.strokeRect(-17, -42, 34, 31);
+    ctx.fillStyle = this.type === "Necromancer" ? "#9b5de5" : "#27272a";
+    ctx.fillRect(direction > 0 ? 18 : -42, -4, 24, 10);
+    ctx.fillRect(direction > 0 ? 18 : -39, 13, 21, 10);
+    if (this.type === "Tank") {
+      ctx.fillStyle = "#4a3f28";
+      ctx.fillRect(direction > 0 ? 32 : -62, -8, 30, 11);
+      ctx.fillRect(direction > 0 ? 32 : -62, 11, 30, 11);
+    }
+    if (this.type === "Death Lord") {
+      ctx.fillStyle = "#70e0ff";
+      ctx.fillRect(-7, -32, 5, 6);
+      ctx.fillRect(4, -32, 5, 6);
+    }
+    ctx.fillStyle = "#f4f1e8";
+    ctx.font = "700 12px Arial";
+    ctx.textAlign = "center";
+    ctx.fillText(this.type, 0, 51);
+    ctx.restore();
+  }
+}
+
+// ─────────────────────────── player.js ───────────────────────────
+class Player {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.radius = 18;
+    this.hp = 100; this.maxHp = 100;
+    this.speed = 5;
+    this.weapons = WeaponFactory.createAll();
+    this.currentWeaponIndex = 0;
+    this.unlockedWeapons = new Set([1]);
+    this.aimAngle = 0;
+    this.dead = false;
+  }
+  get currentWeapon() { return this.weapons[this.currentWeaponIndex]; }
+  update(game, delta) {
+    let moveX = 0, moveY = 0;
+    if (game.keys.has("w")) moveY -= 1;
+    if (game.keys.has("s")) moveY += 1;
+    if (game.keys.has("a")) moveX -= 1;
+    if (game.keys.has("d")) moveX += 1;
+    if (moveX !== 0 || moveY !== 0) {
+      const length = Math.hypot(moveX, moveY);
+      this.x += (moveX / length) * this.speed;
+      this.y += (moveY / length) * this.speed;
+    }
+    this.keepInBounds(game);
+    this.aimAngle = Math.atan2(game.mouse.y - this.y, game.mouse.x - this.x);
+    for (const weapon of this.weapons) weapon.update(delta);
+    const weapon = this.currentWeapon;
+    // 3=Minigun, 4=Laser Gun, 5=Super Shotgun 모두 연발
+    if (game.mouse.down && (weapon.id === 3 || weapon.id === 4 || weapon.id === 5)) {
+      weapon.fire(game, this, this.aimAngle);
+    }
+  }
+  switchWeapon(index) {
+    const weaponId = index + 1;
+    if (this.unlockedWeapons.has(weaponId)) this.currentWeaponIndex = index;
+  }
+  unlockWeaponsForStage(stageNumber) {
+    if (stageNumber >= 2) this.unlockedWeapons.add(2); // Shotgun
+    if (stageNumber >= 4) this.unlockedWeapons.add(3); // Minigun
+    if (stageNumber >= 6) this.unlockedWeapons.add(4); // Laser Gun
+    if (stageNumber >= 8) this.unlockedWeapons.add(5); // Super Shotgun
+  }
+  takeDamage(amount) {
+    const previousHp = this.hp;
+    this.hp -= amount;
+    if (this.hp <= 0) { this.hp = 0; this.dead = true; }
+    return Math.max(previousHp - this.hp, 0);
+  }
+  keepInBounds(game) {
+    this.x = clamp(this.x, this.radius, game.width - this.radius);
+    this.y = clamp(this.y, this.radius, game.height - this.radius);
+  }
+  draw(ctx) {
+    const direction = Math.cos(this.aimAngle) >= 0 ? 1 : -1;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.fillStyle = "rgba(0,0,0,0.28)";
+    ctx.beginPath();
+    ctx.ellipse(0, 20, 22, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#20284a";
+    ctx.fillRect(-12, -12, 24, 34);
+    ctx.fillStyle = "#11182f";
+    ctx.fillRect(direction > 0 ? 8 : -12, -8, 8, 30);
+    ctx.strokeStyle = "#07101f";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-12, -12, 24, 34);
+    ctx.fillStyle = "#f1f1f1";
+    ctx.fillRect(-10, -32, 20, 20);
+    ctx.fillStyle = "#c8c8c8";
+    ctx.fillRect(direction > 0 ? 4 : -10, -30, 6, 18);
+    ctx.strokeRect(-10, -32, 20, 20);
+    ctx.save();
+    ctx.rotate(this.aimAngle);
+    ctx.fillStyle = "#111827";
+    ctx.fillRect(5, -3, 13, 8);
+    ctx.fillStyle = "#30343b";
+    ctx.fillRect(17, -6, 31, 10);
+    ctx.fillStyle = "#111827";
+    ctx.fillRect(43, -3, 10, 4);
+    ctx.restore();
+    ctx.fillStyle = "#f4f1e8";
+    ctx.fillRect(direction > 0 ? -18 : 10, -1, 8, 17);
+    ctx.restore();
+  }
+}
+
+// ─────────────────────────── stage.js ───────────────────────────
+class Stage {
+  constructor(number) {
+    this.number = number;
+    this.boss = null;
+    this.spawn(number);
+  }
+  spawn(number) {
+    // ── 변경: 좀비 생성량을 다시 절반으로 줄임 (원래 number * 20 → 10 → 5) ──
+    this.walkerCount = Math.floor(number * 5);
+  }
+  static bossTypeForStage(number) {
+    if (number === 4)  return "Tank";
+    if (number === 6)  return "Necromancer";
+    if (number === 8)  return "Mutant";
+    if (number === 10) return "Death Lord";
+    return null;
+  }
+}
+
+// ─────────────────────────── game.js ───────────────────────────
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+const startScreen        = document.getElementById("startScreen");
+const gameOverScreen     = document.getElementById("gameOverScreen");
+const victoryScreen      = document.getElementById("victoryScreen");
+const startButton        = document.getElementById("startButton");
+const retryButton        = document.getElementById("retryButton");
+const victoryRetryButton = document.getElementById("victoryRetryButton");
+
+function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
+function distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function circleRectCollision(circle, rect) {
+  const nearestX = clamp(circle.x, rect.x - rect.width / 2, rect.x + rect.width / 2);
+  const nearestY = clamp(circle.y, rect.y - rect.height / 2, rect.y + rect.height / 2);
+  return Math.hypot(circle.x - nearestX, circle.y - nearestY) < circle.radius;
+}
+
+// ── 피격 넉백 강도 설정 ──
+const BULLET_KNOCKBACK_FORCE = 5;   // 일반 총알
+const ROCKET_KNOCKBACK_FORCE = 14;  // 로켓
+
+class Game {
+  constructor(canvasElement, context) {
+    this.canvas = canvasElement;
+    this.ctx = context;
+    this.width = canvasElement.width;
+    this.height = canvasElement.height;
+    this.keys = new Set();
+    this.mouse = { x: this.width / 2, y: this.height / 2, down: false };
+    this.lastTime = 0;
+    this.elapsed = 0;
+    this.state = "start";
+    this.pendingWalkers = 0;
+    this.spawnTimer = 0;
+    this.stageIntroTimer = 0;
+    this.stageClearTimer = 0;
+    this.nextStageNumber = 1;
+    this.damageFlash = 0;
+    this.lastDamageTaken = 0;
+    this.damageTextTimer = 0;
+    this.floorStains = this.createFloorStains();
+    this.crates = [
+      { x: 285, y: 318 }, { x: 930, y: 304 },
+      { x: 245, y: 468 }, { x: 1040, y: 448 }
+    ];
+    this.bindInput();
+    this.reset();
+  }
+
+  reset() {
+    this.player = new Player(this.width / 2, this.height / 2);
+    this.bullets = []; this.enemyBullets = [];
+    this.zombies = []; this.walls = []; this.effects = [];
+    this.pendingWalkers = 0; this.spawnTimer = 0;
+    this.stageIntroTimer = 0; this.stageClearTimer = 0;
+    this.nextStageNumber = 1;
+    this.damageFlash = 0; this.lastDamageTaken = 0; this.damageTextTimer = 0;
+    this.bossHealFlash = 0;
+    this.stage = new Stage(1);
+    this.loadStage(1);
+  }
+
+  createFloorStains() {
+    return [
+      { x: 190, y: 205, rx: 145, ry: 46 },
+      { x: 380, y: 420, rx: 180, ry: 66 },
+      { x: 610, y: 340, rx: 210, ry: 72 },
+      { x: 875, y: 250, rx: 170, ry: 54 },
+      { x: 1015, y: 390, rx: 155, ry: 58 },
+      { x: 720, y: 540, rx: 240, ry: 54 }
+    ];
+  }
+
+  bindInput() {
+    window.addEventListener("keydown", (event) => {
+      const key = event.key.toLowerCase();
+      this.keys.add(key);
+      if (key >= "1" && key <= "5") this.player.switchWeapon(Number(key) - 1);
+      if (key === "r") this.player.currentWeapon.reload();
+    });
+    window.addEventListener("keyup", (event) => this.keys.delete(event.key.toLowerCase()));
+    this.canvas.addEventListener("mousemove", (event) => {
+      const rect = this.canvas.getBoundingClientRect();
+      const scaleX = this.width / rect.width;
+      const scaleY = this.height / rect.height;
+      this.mouse.x = (event.clientX - rect.left) * scaleX;
+      this.mouse.y = (event.clientY - rect.top) * scaleY;
+    });
+    this.canvas.addEventListener("mousedown", () => {
+      this.mouse.down = true;
+      if (this.state === "playing") this.player.currentWeapon.fire(this, this.player, this.player.aimAngle);
+    });
+    window.addEventListener("mouseup", () => { this.mouse.down = false; });
+  }
+
+  start() {
+    this.reset();
+    this.state = "playing";
+    startScreen.classList.add("hidden");
+    gameOverScreen.classList.add("hidden");
+    victoryScreen.classList.add("hidden");
+  }
+
+  loadStage(number) {
+    this.stage = new Stage(number);
+    this.player.unlockWeaponsForStage(number);
+    this.zombies = []; this.bullets = []; this.enemyBullets = []; this.walls = [];
+    this.pendingWalkers = this.stage.walkerCount;
+    this.spawnTimer = 0; this.stageIntroTimer = 1; this.stageClearTimer = 0;
+    this.nextStageNumber = number + 1;
+    const bossType = Stage.bossTypeForStage(number);
+    if (bossType) {
+      const spawn = this.randomEdgePosition();
+      this.stage.boss = new Boss(bossType, spawn.x, spawn.y);
+      this.zombies.push(this.stage.boss);
+    }
+  }
+
+  randomEdgePosition() {
+    const margin = 50;
+    const side = Math.floor(Math.random() * 4);
+    if (side === 0) return { x: Math.random() * this.width, y: margin };
+    if (side === 1) return { x: this.width - margin, y: Math.random() * this.height };
+    if (side === 2) return { x: Math.random() * this.width, y: this.height - margin };
+    return { x: margin, y: Math.random() * this.height };
+  }
+
+  spawnQueuedWalkers(delta) {
+    if (this.pendingWalkers <= 0 || this.stageIntroTimer > 0 || this.stageClearTimer > 0) return;
+    this.spawnTimer -= delta;
+    if (this.spawnTimer > 0) return;
+    const amount = Math.min(this.pendingWalkers, 1 + Math.floor(Math.random() * 2));
+    for (let i = 0; i < amount; i++) {
+      const spawn = this.randomEdgePosition();
+      this.zombies.push(new Zombie(spawn.x, spawn.y));
+    }
+    this.pendingWalkers -= amount;
+    this.spawnTimer = 1;
+  }
+
+  registerPlayerDamage(amount) {
+    if (amount <= 0) return;
+    this.damageFlash = 0.35;
+    this.damageTextTimer = 0.8;
+    this.lastDamageTaken = Math.ceil(amount);
+  }
+
+  update(delta) {
+    if (this.state !== "playing") return;
+    this.elapsed += delta;
+    this.stageIntroTimer = Math.max(this.stageIntroTimer - delta, 0);
+    this.damageFlash = Math.max(this.damageFlash - delta, 0);
+    this.damageTextTimer = Math.max(this.damageTextTimer - delta, 0);
+    this.bossHealFlash = Math.max((this.bossHealFlash || 0) - delta, 0);
+    if (this.stageClearTimer > 0) {
+      this.stageClearTimer -= delta;
+      if (this.stageClearTimer <= 0) {
+        if (this.stage.number >= 10) this.showVictory();
+        else this.loadStage(this.nextStageNumber);
+      }
+      return;
+    }
+    this.spawnQueuedWalkers(delta);
+    this.player.update(this, delta);
+    for (const wall of this.walls) wall.update(delta);
+    for (const zombie of this.zombies) zombie.update(this, delta);
+    for (const bullet of this.bullets) bullet.update(this, delta);
+    for (const bullet of this.enemyBullets) bullet.update(this, delta);
+    this.handleBulletHits();
+    this.handleEnemyBulletHits();
+    this.walls = this.walls.filter(w => !w.dead);
+    this.bullets = this.bullets.filter(b => !b.dead);
+    this.enemyBullets = this.enemyBullets.filter(b => !b.dead);
+    this.zombies = this.zombies.filter(z => !z.dead);
+    if (this.player.dead) this.showGameOver();
+    if (this.pendingWalkers <= 0 && this.zombies.length === 0) this.clearStage();
+    this.updateDebugState();
+  }
+
+  updateDebugState() {
+    document.body.dataset.stage = String(this.stage.number);
+    document.body.dataset.pendingWalkers = String(this.pendingWalkers);
+    document.body.dataset.activeZombies = String(this.zombies.length);
+    document.body.dataset.playerHp = String(Math.ceil(this.player.hp));
+  }
+
+  handleBulletHits() {
+    for (const bullet of this.bullets) {
+      for (const wall of this.walls) {
+        if (circleRectCollision(bullet, wall)) {
+          if (bullet.explosionRadius > 0) this.explode(bullet);
+          bullet.dead = true;
+          break;
+        }
+      }
+      if (bullet.dead) continue;
+
+      for (const zombie of this.zombies) {
+        if (distance(bullet, zombie) < bullet.radius + zombie.radius) {
+          if (bullet.explosionRadius > 0) {
+            this.explode(bullet);
+          } else {
+            const wasAlive = !zombie.dead;
+            zombie.takeDamage(bullet.damage);
+            // ── 피격 넉백 적용 ──
+            const kbAngle = Math.atan2(bullet.vy, bullet.vx);
+            zombie.applyKnockback(kbAngle, BULLET_KNOCKBACK_FORCE);
+            // ── 처치 시 HP +1 회복 (보스 제외) ──
+            if (wasAlive && zombie.dead && !(zombie instanceof Boss)) {
+              this.player.hp = Math.min(this.player.hp + 1, this.player.maxHp);
+            }
+          }
+          bullet.dead = true;
+          break;
+        }
+      }
+    }
+  }
+
+  handleEnemyBulletHits() {
+    for (const bullet of this.enemyBullets) {
+      for (const wall of this.walls) {
+        if (circleRectCollision(bullet, wall)) { bullet.dead = true; break; }
+      }
+      if (!bullet.dead && distance(bullet, this.player) < bullet.radius + this.player.radius) {
+        this.registerPlayerDamage(this.player.takeDamage(bullet.damage));
+        bullet.dead = true;
+      }
+    }
+  }
+
+  explode(bullet) {
+    this.effects.push({ x: bullet.x, y: bullet.y, radius: bullet.explosionRadius, life: 0.18 });
+    for (const zombie of this.zombies) {
+      const blastDistance = distance(bullet, zombie);
+      if (blastDistance <= bullet.explosionRadius) {
+        const falloff = 1 - blastDistance / bullet.explosionRadius;
+        const wasAlive = !zombie.dead;
+        zombie.takeDamage(bullet.damage * (0.45 + falloff * 0.55));
+        // ── 로켓 폭발 넉백 ──
+        const angle = Math.atan2(zombie.y - bullet.y, zombie.x - bullet.x);
+        zombie.applyKnockback(angle, ROCKET_KNOCKBACK_FORCE * falloff);
+        // ── 처치 시 HP +1 회복 (보스 제외) ──
+        if (wasAlive && zombie.dead && !(zombie instanceof Boss)) {
+          this.player.hp = Math.min(this.player.hp + 1, this.player.maxHp);
+        }
+      }
+    }
+  }
+
+  clearStage() {
+    this.stageClearTimer = 1;
+    this.nextStageNumber = this.stage.number + 1;
+    this.bullets = []; this.enemyBullets = [];
+  }
+
+  showGameOver() {
+    this.state = "gameOver";
+    gameOverScreen.classList.remove("hidden");
+  }
+
+  showVictory() {
+    this.state = "victory";
+    victoryScreen.classList.remove("hidden");
+  }
+
+  draw() {
+    this.ctx.clearRect(0, 0, this.width, this.height);
+    this.drawArena();
+    const actors = [...this.walls, ...this.zombies, this.player].sort((a, b) => a.y - b.y);
+    for (const actor of actors) actor.draw(this.ctx);
+    for (const bullet of this.bullets) bullet.draw(this.ctx);
+    for (const bullet of this.enemyBullets) bullet.draw(this.ctx);
+    this.drawEffects();
+    this.drawUI();
+    this.drawDamageFlash();
+    this.drawHealFlash();
+    this.drawStageMessage();
+  }
+
+  drawArena() {
+    this.ctx.fillStyle = "#d9c49b";
+    this.ctx.fillRect(0, 0, this.width, this.height);
+    this.ctx.strokeStyle = "rgba(83,65,44,0.22)";
+    this.ctx.lineWidth = 1;
+    for (let x = -this.height; x < this.width; x += 64) {
+      this.ctx.beginPath(); this.ctx.moveTo(x, 0); this.ctx.lineTo(x + this.height, this.height); this.ctx.stroke();
+    }
+    for (let x = 0; x < this.width + this.height; x += 64) {
+      this.ctx.beginPath(); this.ctx.moveTo(x, 0); this.ctx.lineTo(x - this.height, this.height); this.ctx.stroke();
+    }
+    this.drawFloorStains();
+    this.drawCrates();
+    this.drawBrickBorder();
+    this.drawCornerPillars();
+  }
+
+  drawFloorStains() {
+    this.ctx.save();
+    for (const stain of this.floorStains) {
+      this.ctx.fillStyle = "rgba(188,24,22,0.82)";
+      this.ctx.beginPath();
+      this.ctx.ellipse(stain.x, stain.y, stain.rx, stain.ry, -0.12, 0, Math.PI * 2);
+      this.ctx.fill();
+      this.ctx.fillStyle = "rgba(230,35,30,0.55)";
+      for (let i = 0; i < 5; i++) {
+        const angle = (Math.PI * 2 * i) / 5;
+        this.ctx.beginPath();
+        this.ctx.ellipse(
+          stain.x + Math.cos(angle) * stain.rx * 0.45,
+          stain.y + Math.sin(angle) * stain.ry * 0.55,
+          stain.rx * 0.25, stain.ry * 0.34, angle, 0, Math.PI * 2
+        );
+        this.ctx.fill();
+      }
+    }
+    this.ctx.restore();
+  }
+
+  drawCrates() {
+    this.ctx.save();
+    for (const crate of this.crates) {
+      this.ctx.translate(crate.x, crate.y);
+      this.ctx.fillStyle = "#e75c1d";
+      this.ctx.fillRect(-17, -17, 34, 34);
+      this.ctx.fillStyle = "#b63c14";
+      this.ctx.fillRect(8, -12, 9, 29);
+      this.ctx.strokeStyle = "#332018";
+      this.ctx.lineWidth = 3;
+      this.ctx.strokeRect(-17, -17, 34, 34);
+      this.ctx.beginPath();
+      this.ctx.moveTo(-17, -17); this.ctx.lineTo(0, -28); this.ctx.lineTo(17, -17);
+      this.ctx.stroke();
+      this.ctx.translate(-crate.x, -crate.y);
+    }
+    this.ctx.restore();
+  }
+
+  drawBrickBorder() {
+    this.ctx.save();
+    this.ctx.fillStyle = "#9b533f";
+    this.ctx.strokeStyle = "#2b2421";
+    this.ctx.lineWidth = 2;
+    const bands = [
+      { x: 0, y: 0, w: this.width, h: 54 },
+      { x: 0, y: this.height - 54, w: this.width, h: 54 },
+      { x: 0, y: 0, w: 54, h: this.height },
+      { x: this.width - 54, y: 0, w: 54, h: this.height }
+    ];
+    for (const band of bands) {
+      this.ctx.fillRect(band.x, band.y, band.w, band.h);
+      this.ctx.strokeRect(band.x, band.y, band.w, band.h);
+    }
+    for (let x = 0; x < this.width; x += 56) {
+      this.ctx.strokeRect(x, 8, 56, 18);
+      this.ctx.strokeRect(x + 28, 26, 56, 18);
+      this.ctx.strokeRect(x, this.height - 44, 56, 18);
+      this.ctx.strokeRect(x + 28, this.height - 26, 56, 18);
+    }
+    for (let y = 0; y < this.height; y += 44) {
+      this.ctx.strokeRect(8, y, 18, 44);
+      this.ctx.strokeRect(26, y + 22, 18, 44);
+      this.ctx.strokeRect(this.width - 44, y, 18, 44);
+      this.ctx.strokeRect(this.width - 26, y + 22, 18, 44);
+    }
+    this.ctx.restore();
+  }
+
+  drawCornerPillars() {
+    const points = [
+      [54, 54], [this.width - 54, 54],
+      [54, this.height - 54], [this.width - 54, this.height - 54],
+      [this.width / 2, 54], [this.width / 2, this.height - 54]
+    ];
+    this.ctx.save();
+    for (const [x, y] of points) {
+      this.ctx.fillStyle = "#77716b";
+      this.ctx.fillRect(x - 31, y - 28, 62, 72);
+      this.ctx.strokeStyle = "#252525";
+      this.ctx.strokeRect(x - 31, y - 28, 62, 72);
+      this.ctx.fillStyle = "#d7d7d7";
+      this.ctx.beginPath();
+      this.ctx.moveTo(x - 31, y - 28);
+      this.ctx.lineTo(x, y - 62);
+      this.ctx.lineTo(x + 31, y - 28);
+      this.ctx.lineTo(x + 31, y + 6);
+      this.ctx.lineTo(x - 31, y + 6);
+      this.ctx.closePath();
+      this.ctx.fill();
+      this.ctx.stroke();
+    }
+    this.ctx.restore();
+  }
+
+  drawEffects() {
+    this.effects = this.effects.filter((effect) => {
+      effect.life -= 1 / 60;
+      this.ctx.save();
+      this.ctx.globalAlpha = Math.max(effect.life / 0.18, 0);
+      this.ctx.strokeStyle = "#ffbf69";
+      this.ctx.lineWidth = 6;
+      this.ctx.beginPath();
+      this.ctx.arc(effect.x, effect.y, effect.radius, 0, Math.PI * 2);
+      this.ctx.stroke();
+      this.ctx.restore();
+      return effect.life > 0;
+    });
+  }
+
+  drawUI() {
+    const weapon = this.player.currentWeapon;
+    const boss = this.stage.boss && !this.stage.boss.dead ? this.stage.boss : null;
+    const hpRatio = Math.max(this.player.hp / this.player.maxHp, 0);
+    this.ctx.save();
+
+    // ── 좌상단: 스테이지 / 현재 무기 정보 ──
+    this.ctx.fillStyle = "rgba(0,0,0,0.6)";
+    this.ctx.fillRect(18, 18, 310, 90);
+    this.ctx.fillStyle = "#f4f1e8";
+    this.ctx.font = "700 19px Arial";
+    this.ctx.fillText(`Stage: ${this.stage.number}/10`, 34, 48);
+    this.ctx.fillText(`Weapon: ${weapon.name}`, 34, 78);
+    this.ctx.fillText(`Ammo: ${weapon.displayAmmo}`, 34, 102);
+
+    // ── 상단 중앙: 플레이어 HP 바 ──
+    const hpBarWidth = 430;
+    const hpBarX = this.width / 2 - hpBarWidth / 2;
+    this.ctx.fillStyle = "rgba(0,0,0,0.68)";
+    this.ctx.fillRect(hpBarX, 18, hpBarWidth, 46);
+    this.ctx.fillStyle = "#2b1111";
+    this.ctx.fillRect(hpBarX + 8, 28, hpBarWidth - 16, 22);
+    this.ctx.fillStyle = hpRatio > 0.35 ? "#49d86b" : "#f05a42";
+    this.ctx.fillRect(hpBarX + 8, 28, (hpBarWidth - 16) * hpRatio, 22);
+    this.ctx.strokeStyle = "#f4f1e8";
+    this.ctx.lineWidth = 2;
+    this.ctx.strokeRect(hpBarX, 18, hpBarWidth, 46);
+    this.ctx.fillStyle = "#ffffff";
+    this.ctx.font = "700 17px Arial";
+    this.ctx.textAlign = "center";
+    this.ctx.fillText(`PLAYER HP ${Math.ceil(this.player.hp)}/${this.player.maxHp}`, this.width / 2, 45);
+    if (this.damageTextTimer > 0) {
+      this.ctx.fillStyle = "#ffdfdf";
+      this.ctx.font = "700 18px Arial";
+      this.ctx.fillText(`-${this.lastDamageTaken}`, this.width / 2 + hpBarWidth / 2 + 44, 45);
+    }
+
+    // ── 상단 우측: 무기 인벤토리 바 ──
+    this._drawWeaponBar();
+
+    // ── 하단 안내 텍스트 ──
+    this.ctx.font = "14px Arial";
+    this.ctx.textAlign = "left";
+    this.ctx.fillStyle = "#cfc6ad";
+    this.ctx.fillText("WASD move | Mouse aim | Click fire | R reload | 1-5 weapons", 18, this.height - 22);
+
+    // ── 보스 HP 바 ──
+    if (boss) {
+      const barWidth = 520;
+      const ratio = Math.max(boss.hp / boss.maxHp, 0);
+      this.ctx.fillStyle = "rgba(0,0,0,0.65)";
+      this.ctx.fillRect(this.width / 2 - barWidth / 2, 72, barWidth, 32);
+      this.ctx.fillStyle = "#d63031";
+      this.ctx.fillRect(this.width / 2 - barWidth / 2 + 4, 76, (barWidth - 8) * ratio, 24);
+      this.ctx.strokeStyle = "#f4f1e8";
+      this.ctx.strokeRect(this.width / 2 - barWidth / 2, 72, barWidth, 32);
+      this.ctx.fillStyle = "#ffffff";
+      this.ctx.font = "700 16px Arial";
+      this.ctx.textAlign = "center";
+      this.ctx.fillText(`${boss.type} HP: ${Math.ceil(boss.hp)}/${boss.maxHp}`, this.width / 2, 94);
+    }
+    this.ctx.restore();
+  }
+
+  _drawWeaponBar() {
+    const weapons   = this.player.weapons;
+    const slotW     = 118;
+    const slotH     = 70;
+    const padding   = 6;
+    const totalW    = weapons.length * slotW + (weapons.length - 1) * padding;
+    const startX    = this.width - totalW - 18;
+    const startY    = 18;
+
+    // 배경 패널
+    this.ctx.fillStyle = "rgba(0,0,0,0.62)";
+    this.ctx.fillRect(startX - 8, startY - 4, totalW + 16, slotH + 8);
+    this.ctx.strokeStyle = "rgba(244,241,232,0.25)";
+    this.ctx.lineWidth = 1;
+    this.ctx.strokeRect(startX - 8, startY - 4, totalW + 16, slotH + 8);
+
+    // 무기 색상 팔레트
+    const weaponColors = ["#ffd166", "#ffe6a7", "#a8d8ff", "#00f7ff", "#ff9aef"];
+
+    for (let i = 0; i < weapons.length; i++) {
+      const w   = weapons[i];
+      const x   = startX + i * (slotW + padding);
+      const y   = startY;
+      const isSelected  = i === this.player.currentWeaponIndex;
+      const isUnlocked  = this.player.unlockedWeapons.has(w.id);
+      const col         = weaponColors[i] || "#ffffff";
+
+      // 슬롯 배경
+      if (isSelected) {
+        this.ctx.fillStyle = "rgba(255,255,255,0.18)";
+        this.ctx.fillRect(x, y, slotW, slotH);
+        // 선택된 슬롯 강조 테두리
+        this.ctx.strokeStyle = col;
+        this.ctx.lineWidth = 2.5;
+        this.ctx.strokeRect(x, y, slotW, slotH);
+      } else {
+        this.ctx.fillStyle = "rgba(0,0,0,0.35)";
+        this.ctx.fillRect(x, y, slotW, slotH);
+        this.ctx.strokeStyle = isUnlocked ? "rgba(244,241,232,0.45)" : "rgba(100,100,100,0.4)";
+        this.ctx.lineWidth = 1.5;
+        this.ctx.strokeRect(x, y, slotW, slotH);
+      }
+
+      // 잠금 상태 오버레이
+      if (!isUnlocked) {
+        this.ctx.fillStyle = "rgba(0,0,0,0.55)";
+        this.ctx.fillRect(x + 1, y + 1, slotW - 2, slotH - 2);
+        this.ctx.fillStyle = "rgba(200,200,200,0.35)";
+        this.ctx.font = "700 22px Arial";
+        this.ctx.textAlign = "center";
+        this.ctx.fillText("🔒", x + slotW / 2, y + slotH / 2 + 8);
+        // 단축키
+        this.ctx.fillStyle = "rgba(180,180,180,0.5)";
+        this.ctx.font = "700 11px Arial";
+        this.ctx.fillText(`[${i + 1}]`, x + slotW / 2, y + slotH - 5);
+        continue;
+      }
+
+      // 무기 아이콘 (색상 사각형)
+      const iconSize = 18;
+      this.ctx.fillStyle = col;
+      this.ctx.fillRect(x + slotW / 2 - iconSize / 2, y + 8, iconSize, iconSize / 2);
+      // 총신
+      this.ctx.fillRect(x + slotW / 2 + iconSize / 2, y + 9, 14, iconSize / 4);
+
+      // 무기 이름
+      this.ctx.fillStyle = isSelected ? col : "#d8d4c8";
+      this.ctx.font = `${isSelected ? "700" : "500"} 11px Arial`;
+      this.ctx.textAlign = "center";
+      this.ctx.fillText(w.name, x + slotW / 2, y + 35);
+
+      // 탄약 표시
+      this.ctx.fillStyle = isSelected ? "#ffffff" : "rgba(220,220,200,0.7)";
+      this.ctx.font = "700 11px Arial";
+      this.ctx.fillText(w.displayAmmo, x + slotW / 2, y + 50);
+
+      // 탄약 바 (무한 무기 제외)
+      if (!w.isUnlimited && w.magazineSize > 0) {
+        const barW  = slotW - 16;
+        const ratio = w.isReloading ? w.reloadTimer / w.reloadTime : Math.max(w.ammo / w.magazineSize, 0);
+        const barColor = w.isReloading ? "#f0a030" : col;
+        this.ctx.fillStyle = "rgba(0,0,0,0.5)";
+        this.ctx.fillRect(x + 8, y + slotH - 10, barW, 5);
+        this.ctx.fillStyle = barColor;
+        this.ctx.fillRect(x + 8, y + slotH - 10, barW * (w.isReloading ? 1 - ratio : ratio), 5);
+      } else if (w.isUnlimited) {
+        // 무제한: 풀 바를 항상 표시
+        this.ctx.fillStyle = "rgba(0,0,0,0.5)";
+        this.ctx.fillRect(x + 8, y + slotH - 10, slotW - 16, 5);
+        this.ctx.fillStyle = col;
+        this.ctx.fillRect(x + 8, y + slotH - 10, slotW - 16, 5);
+      }
+
+      // 단축키 번호
+      this.ctx.fillStyle = isSelected ? "#ffffff" : "rgba(180,180,160,0.6)";
+      this.ctx.font = "700 10px Arial";
+      this.ctx.textAlign = "left";
+      this.ctx.fillText(`[${i + 1}]`, x + 4, y + 12);
+    }
+  }
+
+  drawDamageFlash() {
+    if (this.damageFlash <= 0) return;
+    this.ctx.save();
+    this.ctx.globalAlpha = this.damageFlash / 0.35 * 0.34;
+    this.ctx.fillStyle = "#ff1f1f";
+    this.ctx.fillRect(0, 0, this.width, this.height);
+    this.ctx.restore();
+  }
+
+  drawHealFlash() {
+    if (!this.bossHealFlash || this.bossHealFlash <= 0) return;
+    this.ctx.save();
+    this.ctx.globalAlpha = Math.min(this.bossHealFlash / 1.2, 1) * 0.38;
+    this.ctx.fillStyle = "#39ff7a";
+    this.ctx.fillRect(0, 0, this.width, this.height);
+    this.ctx.restore();
+  }
+
+  drawStageMessage() {
+    const introActive = this.stageIntroTimer > 0;
+    const clearActive = this.stageClearTimer > 0;
+    if (!introActive && !clearActive) return;
+    this.ctx.save();
+    this.ctx.fillStyle = "rgba(0,0,0,0.35)";
+    this.ctx.fillRect(0, this.height / 2 - 70, this.width, 140);
+    this.ctx.fillStyle = "#fff7df";
+    this.ctx.strokeStyle = "#1a1a1a";
+    this.ctx.lineWidth = 6;
+    this.ctx.textAlign = "center";
+    this.ctx.font = "700 58px Arial";
+    const text = introActive ? `STAGE ${this.stage.number}` : "STAGE CLEAR";
+    this.ctx.strokeText(text, this.width / 2, this.height / 2 + 20);
+    this.ctx.fillText(text, this.width / 2, this.height / 2 + 20);
+    this.ctx.restore();
+  }
+
+  loop(timeStamp) {
+    const delta = Math.min((timeStamp - this.lastTime) / 1000 || 0, 0.033);
+    this.lastTime = timeStamp;
+    this.update(delta);
+    this.draw();
+    requestAnimationFrame((time) => this.loop(time));
+  }
+}
+
+const game = new Game(canvas, ctx);
+window.game = game;
+game.loop(0);
+
+startButton.addEventListener("click", () => game.start());
+retryButton.addEventListener("click", () => game.start());
+victoryRetryButton.addEventListener("click", () => game.start());
+</script>
+</body>
+</html>
